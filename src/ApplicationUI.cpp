@@ -1,0 +1,455 @@
+#include "ApplicationUI.hpp"
+
+#include "MediaLibrary.hpp"
+#include "PlayerWorker.hpp"
+#include "VideoSurface.hpp"
+
+#include <bb/cascades/AbsoluteLayoutProperties>
+#include <bb/cascades/Application>
+#include <bb/cascades/ForeignWindowControl>
+#include <bb/cascades/MainWindow>
+#include <bb/cascades/Page>
+#include <bb/cascades/QmlDocument>
+
+#include <QCoreApplication>
+#include <QDebug>
+#include <QDir>
+#include <QFileInfo>
+#include <QThread>
+
+#include <math.h>
+
+ApplicationUI::ApplicationUI(QObject *parent)
+    : QObject(parent)
+    , m_library(0)
+    , m_worker(0)
+    , m_thread(0)
+    , m_surface(0)
+    , m_page(0)
+    , m_position(0)
+    , m_duration(0)
+    , m_currentIndex(-1)
+    , m_lastSavedPosition(0)
+    , m_subtitleDelay(0)
+    , m_hasVideo(false)
+    , m_seeking(false)
+    , m_playlistVisible(false)
+    , m_subtitlesEnabled(true)
+    , m_osdTimer(0)
+{
+    m_library = new MediaLibrary(this);
+    m_surface = new VideoSurface(this);
+
+    m_worker = new PlayerWorker();
+    m_thread = new QThread(this);
+    m_worker->moveToThread(m_thread);
+
+    setupConnections();
+    m_thread->start();
+
+    m_osdTimer = new QTimer(this);
+    m_osdTimer->setSingleShot(true);
+    m_osdTimer->setInterval(2600);
+    connect(m_osdTimer, SIGNAL(timeout()), this, SLOT(clearOsd()));
+
+    QmlDocument *qml = QmlDocument::create("asset:///main.qml").parent(this);
+    if (qml->hasErrors()) {
+        qDebug() << "QML errors:" << qml->errors();
+        return;
+    }
+
+    qml->setContextProperty("app", this);
+    m_page = qml->createRootObject<Page>();
+    if (!m_page) {
+        qDebug() << "Failed to create QML page";
+        return;
+    }
+
+    bb::cascades::Application::instance()->setScene(m_page);
+
+    bb::cascades::ForeignWindowControl *surfaceControl =
+            m_page->findChild<bb::cascades::ForeignWindowControl*>("videoSurface");
+
+    if (!surfaceControl) {
+        showOsd("Video surface not found");
+        return;
+    }
+
+    const QString group = bb::cascades::Application::instance()->mainWindow()->groupId();
+    const QString id = "BB10VideoPlayerSurface";
+
+    // 0 size tells VideoSurface to query the physical display size itself.
+    if (m_surface->create(group, id, 0, 0, 0, 0)) {
+        emit initPlayerRequest(id, group,
+                               m_surface->width(),
+                               m_surface->height());
+    } else {
+        showOsd("Failed to create video window");
+    }
+}
+
+ApplicationUI::~ApplicationUI()
+{
+    emit shutdownRequest();
+    if (m_thread) {
+        m_thread->quit();
+        m_thread->wait(3000);
+    }
+}
+
+void ApplicationUI::setupConnections()
+{
+    connect(this, SIGNAL(initPlayerRequest(QString,QString,int,int)),
+            m_worker, SLOT(initialize(QString,QString,int,int)), Qt::QueuedConnection);
+    connect(this, SIGNAL(playRequest(QString,int)),
+            m_worker, SLOT(play(QString,int)), Qt::QueuedConnection);
+    connect(this, SIGNAL(togglePauseRequest()),
+            m_worker, SLOT(togglePause()), Qt::QueuedConnection);
+    connect(this, SIGNAL(pauseRequest()),
+            m_worker, SLOT(pause()), Qt::QueuedConnection);
+    connect(this, SIGNAL(stopRequest()),
+            m_worker, SLOT(stop()), Qt::QueuedConnection);
+    connect(this, SIGNAL(seekRequest(int)),
+            m_worker, SLOT(seek(int)), Qt::QueuedConnection);
+    connect(this, SIGNAL(skipRequest(int)),
+            m_worker, SLOT(skip(int)), Qt::QueuedConnection);
+    connect(this, SIGNAL(subtitlesRequest(bool)),
+            m_worker, SLOT(setSubtitleEnabled(bool)), Qt::QueuedConnection);
+    connect(this, SIGNAL(subtitleDelayRequest(int)),
+            m_worker, SLOT(setSubtitleDelay(int)), Qt::QueuedConnection);
+    connect(this, SIGNAL(shutdownRequest()),
+            m_worker, SLOT(shutdown()), Qt::QueuedConnection);
+
+    connect(m_worker, SIGNAL(initialized(bool,QString)),
+            this, SLOT(onInitialized(bool,QString)));
+    connect(m_worker, SIGNAL(positionChanged(int,int)),
+            this, SLOT(onPlayerPositionChanged(int,int)));
+    connect(m_worker, SIGNAL(stateChanged(QString)),
+            this, SLOT(onPlayerStateChanged(QString)));
+    connect(m_worker, SIGNAL(subtitleChanged(QString)),
+            this, SLOT(onPlayerSubtitleChanged(QString)));
+    connect(m_worker, SIGNAL(errorOccurred(QString)),
+            this, SLOT(onPlayerError(QString)));
+}
+
+MediaLibrary* ApplicationUI::library() const
+{
+    return m_library;
+}
+
+QString ApplicationUI::title() const
+{
+    return m_title;
+}
+
+QString ApplicationUI::state() const
+{
+    return m_state;
+}
+
+QString ApplicationUI::subtitle() const
+{
+    return m_subtitle;
+}
+
+QString ApplicationUI::osd() const
+{
+    return m_osd;
+}
+
+int ApplicationUI::position() const
+{
+    return m_position;
+}
+
+int ApplicationUI::duration() const
+{
+    return m_duration;
+}
+
+bool ApplicationUI::hasVideo() const
+{
+    return m_hasVideo;
+}
+
+bool ApplicationUI::seeking() const
+{
+    return m_seeking;
+}
+
+bool ApplicationUI::playlistVisible() const
+{
+    return m_playlistVisible;
+}
+
+bool ApplicationUI::subtitlesEnabled() const
+{
+    return m_subtitlesEnabled;
+}
+
+int ApplicationUI::subtitleDelay() const
+{
+    return m_subtitleDelay;
+}
+
+void ApplicationUI::formatTitle()
+{
+    QString next;
+    if (m_currentPath.isEmpty()) {
+        next = "BB10 Video Player";
+    } else {
+        next = QFileInfo(m_currentPath).completeBaseName();
+    }
+
+    if (next != m_title) {
+        m_title = next;
+        emit titleChanged(m_title);
+    }
+}
+
+void ApplicationUI::playAt(int index)
+{
+    const QString path = m_library->pathAt(index);
+    if (path.isEmpty()) {
+        showOsd("No video at this position");
+        return;
+    }
+
+    saveCurrentProgress(false);
+
+    m_currentIndex = index;
+    m_currentPath = path;
+    m_position = 0;
+    m_duration = m_library->durationAt(index);
+    m_lastSavedPosition = 0;
+    m_subtitleDelay = 0;
+
+    int resume = m_library->resumeAt(index);
+    if (m_duration > 0 && resume >= m_duration - 5000) {
+        resume = 0;
+    }
+
+    formatTitle();
+    emit positionChanged(m_position, m_duration);
+    emit subtitlesChanged();
+    emit playRequest(path, resume);
+
+    if (resume > 0) {
+        showOsd(QString("Continue from %1").arg(m_library->formatTime(resume)));
+    } else {
+        showOsd("Playing: " + m_title);
+    }
+}
+
+void ApplicationUI::playPath(const QString &path)
+{
+    const int count = m_library->count();
+    for (int i = 0; i < count; ++i) {
+        if (m_library->pathAt(i) == path) {
+            playAt(i);
+            return;
+        }
+    }
+
+    showOsd("Video is not in the library");
+}
+
+void ApplicationUI::togglePlayback()
+{
+    if (m_currentPath.isEmpty()) {
+        showOsd("Select a video first");
+        return;
+    }
+    emit togglePauseRequest();
+}
+
+void ApplicationUI::pause()
+{
+    emit pauseRequest();
+}
+
+void ApplicationUI::stop()
+{
+    saveCurrentProgress(false);
+    emit stopRequest();
+}
+
+void ApplicationUI::next()
+{
+    const int count = m_library->count();
+    if (count <= 0) {
+        return;
+    }
+    const int index = (m_currentIndex + 1) % count;
+    playAt(index);
+}
+
+void ApplicationUI::previous()
+{
+    const int count = m_library->count();
+    if (count <= 0) {
+        return;
+    }
+    int index = m_currentIndex - 1;
+    if (index < 0) {
+        index = count - 1;
+    }
+    playAt(index);
+}
+
+void ApplicationUI::seek(int positionMs)
+{
+    if (positionMs < 0) {
+        return;
+    }
+    emit seekRequest(positionMs);
+}
+
+void ApplicationUI::skip(int deltaMs)
+{
+    emit skipRequest(deltaMs);
+}
+
+void ApplicationUI::toggleSubtitles()
+{
+    m_subtitlesEnabled = !m_subtitlesEnabled;
+    emit subtitlesChanged();
+    emit subtitlesRequest(m_subtitlesEnabled);
+    showOsd(m_subtitlesEnabled ? "Subtitles on" : "Subtitles off");
+}
+
+void ApplicationUI::adjustSubtitleDelay(int deltaMs)
+{
+    m_subtitleDelay += deltaMs;
+    if (m_subtitleDelay > 60000) {
+        m_subtitleDelay = 60000;
+    }
+    if (m_subtitleDelay < -60000) {
+        m_subtitleDelay = -60000;
+    }
+
+    emit subtitlesChanged();
+    emit subtitleDelayRequest(m_subtitleDelay);
+
+    if (m_subtitleDelay == 0) {
+        showOsd("Subtitle delay: 0 ms");
+    } else {
+        showOsd(QString("Subtitle delay: %1 ms").arg(m_subtitleDelay));
+    }
+}
+
+void ApplicationUI::refreshLibrary()
+{
+    m_library->refresh();
+    showOsd(QString("%1 videos found").arg(m_library->count()));
+}
+
+void ApplicationUI::togglePlaylist()
+{
+    setPlaylistVisible(!m_playlistVisible);
+}
+
+void ApplicationUI::setSeeking(bool value)
+{
+    if (m_seeking != value) {
+        m_seeking = value;
+        emit seekingChanged(m_seeking);
+    }
+}
+
+void ApplicationUI::setPlaylistVisible(bool visible)
+{
+    if (m_playlistVisible != visible) {
+        m_playlistVisible = visible;
+        emit playlistVisibleChanged(m_playlistVisible);
+    }
+}
+
+void ApplicationUI::showOsd(const QString &text)
+{
+    m_osd = text;
+    emit osdChanged(m_osd);
+    m_osdTimer->start();
+}
+
+void ApplicationUI::clearOsd()
+{
+    m_osd.clear();
+    emit osdChanged(m_osd);
+}
+
+void ApplicationUI::saveCurrentProgress(bool completed)
+{
+    if (m_currentPath.isEmpty()) {
+        return;
+    }
+
+    const int position = completed ? m_duration : m_position;
+    if (position <= 0) {
+        return;
+    }
+
+    m_library->setProgress(m_currentPath, completed ? 0 : position, m_duration);
+    m_lastSavedPosition = position;
+}
+
+void ApplicationUI::quit()
+{
+    saveCurrentProgress(false);
+    emit shutdownRequest();
+    QCoreApplication::quit();
+}
+
+void ApplicationUI::onInitialized(bool success, const QString &message)
+{
+    if (success) {
+        showOsd(message);
+    } else {
+        showOsd("Player error: " + message);
+    }
+}
+
+void ApplicationUI::onPlayerPositionChanged(int position, int duration)
+{
+    if (m_seeking) {
+        return;
+    }
+
+    m_position = position;
+    if (duration > 0) {
+        m_duration = duration;
+    }
+    emit positionChanged(m_position, m_duration);
+
+    if (!m_currentPath.isEmpty() && m_position > 0 &&
+            fabs((double) (m_position - m_lastSavedPosition)) > 5000.0) {
+        saveCurrentProgress(false);
+    }
+}
+
+void ApplicationUI::onPlayerStateChanged(const QString &newState)
+{
+    m_state = newState;
+    m_hasVideo = (newState == "playing" || newState == "paused");
+    emit stateChanged(m_state);
+
+    if (newState == "ended") {
+        saveCurrentProgress(true);
+        next();
+    } else if (newState == "stopped") {
+        saveCurrentProgress(false);
+    }
+}
+
+void ApplicationUI::onPlayerSubtitleChanged(const QString &text)
+{
+    if (m_subtitle != text) {
+        m_subtitle = text;
+        emit subtitleChanged(m_subtitle);
+    }
+}
+
+void ApplicationUI::onPlayerError(const QString &message)
+{
+    showOsd(message);
+}

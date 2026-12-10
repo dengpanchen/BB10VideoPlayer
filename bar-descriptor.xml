@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<qnx xmlns="http://www.qnx.com/schemas/application/1.0">
+  <id>testDev_bb10videoplayer</id>
+  <name>BB10 Video Player</name>
+  <version>1.0.0</version>
+  <buildId>1</buildId>
+  <description>Native video player for BlackBerry 10 with subtitles, playlists, Passport keyboard shortcuts and resume memory.</description>
+  <author>WorkBuddy</author>
+  <untrusted>true</untrusted>
+
+  <permissions>
+    <permission name="run_native" />
+    <permission name="access_shared" />
+    <permission name="play_audio" />
+  </permissions>
+
+  <asset path="assets/main.qml" />
+  <asset path="icon.png" />
+
+  <configuration name="Device-Debug">
+    <platformArchitecture>armle-v7</platformArchitecture>
+    <asset path="BB10VideoPlayer" entry="true" type="Qnx/Cascades" />
+  </configuration>
+
+  <configuration name="Device-Release">
+    <platformArchitecture>armle-v7</platformArchitecture>
+    <asset path="BB10VideoPlayer" entry="true" type="Qnx/Cascades" />
+  </configuration>
+
+  <initialWindow>
+    <title>BB10 Video Player</title>
+    <systemChrome>none</systemChrome>
+    <transparent>false</transparent>
+  </initialWindow>
+</qnx>
