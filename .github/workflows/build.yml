@@ -1,0 +1,41 @@
+name: Build BB10 Video Player
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-bar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
+
+      - name: Build device BAR
+        run: |
+          chmod +x build.sh
+          ./build.sh device all
+
+      - name: Upload BAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BB10VideoPlayer-unsigned
+          path: build/device/BB10VideoPlayer-unsigned.bar
+
+      - name: Publish release asset
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/device/BB10VideoPlayer-unsigned.bar
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
