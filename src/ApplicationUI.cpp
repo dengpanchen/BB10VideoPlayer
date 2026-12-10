@@ -1,4 +1,4 @@
-#include "ApplicationUI.hpp"
+    #include "ApplicationUI.hpp"
 
 #include "MediaLibrary.hpp"
 #include "PlayerWorker.hpp"
@@ -7,7 +7,6 @@
 #include <bb/cascades/AbsoluteLayoutProperties>
 #include <bb/cascades/Application>
 #include <bb/cascades/ForeignWindowControl>
-#include <bb/cascades/MainWindow>
 #include <bb/cascades/Page>
 #include <bb/cascades/QmlDocument>
 
