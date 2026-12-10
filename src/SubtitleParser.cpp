@@ -6,6 +6,7 @@
 #include <QRegExp>
 #include <QStringList>
 #include <QTextStream>
+#include <QtAlgorithms>
 
 static bool cueLessThan(const SubtitleCue &a, const SubtitleCue &b)
 {
