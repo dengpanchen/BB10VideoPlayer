@@ -10,7 +10,7 @@ QT += core
 INCLUDEPATH += $$PWD/src
 
 LIBS += -lscreen
-LIBS += -lmmr
+LIBS += -lmmrndclient
 LIBS += -lstrm
 
 SOURCES += \
