@@ -9,8 +9,12 @@
 #include <bb/cascades/ForeignWindowControl>
 #include <bb/cascades/Page>
 #include <bb/cascades/QmlDocument>
+#include <bb/cascades/Window>
+
+using namespace bb::cascades;
 
 #include <QCoreApplication>
+
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
