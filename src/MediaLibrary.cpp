@@ -289,8 +289,9 @@ void MediaLibrary::browse(const QString &path)
 
 void MediaLibrary::browseUp()
 {
-    const QString parent = QDir(m_currentDir).parentPath();
-    browse(parent.isEmpty() ? defaultDir() : parent);
+    // QDir::parentPath() is Qt 5 only; QFileInfo::absolutePath() is the Qt 4.8 equivalent.
+    const QString parent = QFileInfo(m_currentDir).absolutePath();
+    browse(parent.isEmpty() || parent == m_currentDir ? defaultDir() : parent);
 }
 
 QString MediaLibrary::browserPathAt(int index) const
