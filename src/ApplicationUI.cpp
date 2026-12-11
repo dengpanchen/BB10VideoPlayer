@@ -92,6 +92,17 @@ ApplicationUI::ApplicationUI(QObject *parent)
 
     // 0 size tells VideoSurface to query the physical display size itself.
     if (m_surface->create(group, id, 0, 0, 0, 0)) {
+        // Bind the native screen window to the QML ForeignWindowControl.
+        // Without these calls the control shows nothing and the surface stays
+        // invisible behind the Cascades scene, which appears as a black screen.
+        surfaceControl->setWindowGroup(group);
+        surfaceControl->setWindowId(id);
+        surfaceControl->setUpdated(true);
+
+        // Let ForeignWindowControl keep the native window geometry in sync
+        // with the control's layout (size/position changes on rotate etc.).
+        surfaceControl->bindProperties();
+
         emit initPlayerRequest(id, group,
                                m_surface->width(),
                                m_surface->height());

@@ -406,6 +406,9 @@ Page {
     }
 
     attachedObjects: [
+        UIConfig {
+            id: ui
+        },
         ActionItem {
             title: "Play/Pause"
             shortcut: Shortcut { key: Key.Space }
