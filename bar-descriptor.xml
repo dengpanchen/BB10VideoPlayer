@@ -1,35 +1,34 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <qnx xmlns="http://www.qnx.com/schemas/application/1.0">
   <id>testDev_bb10videoplayer</id>
   <name>BB10 Video Player</name>
-  <version>1.0.0</version>
+  <versionNumber>1.0.0</versionNumber>
   <buildId>1</buildId>
   <description>Native video player for BlackBerry 10 with subtitles, playlists, Passport keyboard shortcuts and resume memory.</description>
   <author>WorkBuddy</author>
-  <untrusted>true</untrusted>
 
-  <permissions>
-    <permission name="run_native" />
-    <permission name="access_shared" />
-    <permission name="play_audio" />
-  </permissions>
-
-  <asset path="assets/main.qml" />
-  <asset path="icon.png" />
+  <initialWindow>
+    <autoOrients>true</autoOrients>
+    <systemChrome>none</systemChrome>
+  </initialWindow>
 
   <configuration name="Device-Debug">
     <platformArchitecture>armle-v7</platformArchitecture>
-    <asset path="BB10VideoPlayer" entry="true" type="Qnx/Cascades" />
+    <asset path="BB10VideoPlayer" entry="true" type="Qnx/Elf">BB10VideoPlayer</asset>
   </configuration>
-
   <configuration name="Device-Release">
     <platformArchitecture>armle-v7</platformArchitecture>
-    <asset path="BB10VideoPlayer" entry="true" type="Qnx/Cascades" />
+    <asset path="BB10VideoPlayer" entry="true" type="Qnx/Elf">BB10VideoPlayer</asset>
   </configuration>
 
-  <initialWindow>
-    <title>BB10 Video Player</title>
-    <systemChrome>none</systemChrome>
-    <transparent>false</transparent>
-  </initialWindow>
+  <asset path="assets">assets</asset>
+  <asset path="icon.png">icon.png</asset>
+
+  <icon>
+    <image>icon.png</image>
+  </icon>
+
+  <permission>run_native</permission>
+  <permission>access_shared</permission>
+  <permission>play_audio</permission>
 </qnx>
