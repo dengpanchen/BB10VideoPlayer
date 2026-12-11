@@ -15,9 +15,13 @@
 MediaLibrary::MediaLibrary(QObject *parent)
     : QObject(parent)
     , m_model(0)
+    , m_browserModel(0)
 {
     bb::cascades::ArrayDataModel *model = new bb::cascades::ArrayDataModel(this);
     m_model = model;
+
+    bb::cascades::ArrayDataModel *browser = new bb::cascades::ArrayDataModel(this);
+    m_browserModel = browser;
 
     QDir dir(dataDir());
     if (!dir.exists()) {
@@ -26,6 +30,7 @@ MediaLibrary::MediaLibrary(QObject *parent)
 
     loadProgress();
     loadPlaylistOrScan();
+    browse(defaultDir());
 }
 
 bb::cascades::DataModel* MediaLibrary::model() const
@@ -33,9 +38,19 @@ bb::cascades::DataModel* MediaLibrary::model() const
     return m_model;
 }
 
+bb::cascades::DataModel* MediaLibrary::browserModel() const
+{
+    return m_browserModel;
+}
+
 int MediaLibrary::count() const
 {
-    return m_paths.size();
+    return m_visiblePaths.size();
+}
+
+QString MediaLibrary::currentDir() const
+{
+    return m_currentDir;
 }
 
 QString MediaLibrary::dataDir() const
@@ -51,6 +66,25 @@ QString MediaLibrary::progressFile() const
 QString MediaLibrary::playlistFile() const
 {
     return dataDir() + "/playlist.tsv";
+}
+
+QString MediaLibrary::defaultDir() const
+{
+    const QStringList candidates;
+    QStringList roots = candidates;
+    roots << "/accounts/1000/shared/videos"
+          << "/accounts/1000/shared/video"
+          << "/accounts/1000/shared/movies"
+          << "/accounts/1000/shared/Downloads"
+          << "/accounts/1000/shared/downloads"
+          << "/accounts/1000/shared";
+
+    foreach (const QString &root, roots) {
+        if (QDir(root).exists()) {
+            return root;
+        }
+    }
+    return "/accounts/1000/shared";
 }
 
 QString MediaLibrary::encodePath(const QString &path)
@@ -169,6 +203,7 @@ void MediaLibrary::loadPlaylistOrScan()
         saveCurrentPlaylist();
     }
 
+    m_visiblePaths = m_paths;
     rebuildModel();
 }
 
@@ -176,7 +211,7 @@ void MediaLibrary::rebuildModel()
 {
     m_rows.clear();
 
-    foreach (const QString &path, m_paths) {
+    foreach (const QString &path, m_visiblePaths) {
         const QFileInfo info(path);
         const int resume = m_progress.value(path, 0);
         const int duration = m_durations.value(path, 0);
@@ -184,8 +219,8 @@ void MediaLibrary::rebuildModel()
         QVariantMap row;
         row["path"] = path;
         row["title"] = info.completeBaseName();
-        row["resume"] = resume > 0 ? formatTime(resume) : QString();
-        row["duration"] = duration > 0 ? formatTime(duration) : QString();
+        row["resume"] = resume > 0 ? formatTimeStatic(resume) : QString();
+        row["duration"] = duration > 0 ? formatTimeStatic(duration) : QString();
         m_rows << row;
     }
 
@@ -195,21 +230,156 @@ void MediaLibrary::rebuildModel()
         model->append(m_rows);
     }
 
-    emit libraryChanged(m_paths.size());
+    emit libraryChanged(m_visiblePaths.size());
+}
+
+void MediaLibrary::rebuildBrowserModel()
+{
+    m_browserRows.clear();
+
+    for (int i = 0; i < m_browserPaths.size(); ++i) {
+        const QString path = m_browserPaths.at(i);
+        const QFileInfo info(path);
+        QVariantMap row;
+        row["title"] = info.fileName();
+        row["path"] = path;
+        row["isDir"] = m_browserIsDir.at(i);
+        m_browserRows << row;
+    }
+
+    bb::cascades::ArrayDataModel *model = qobject_cast<bb::cascades::ArrayDataModel*>(m_browserModel);
+    if (model) {
+        model->clear();
+        model->append(m_browserRows);
+    }
+
+    emit browserChanged(m_currentDir);
+}
+
+void MediaLibrary::browse(const QString &path)
+{
+    QString target = path;
+    if (target.isEmpty() || !QDir(target).exists()) {
+        target = defaultDir();
+    }
+
+    m_currentDir = QDir(target).absolutePath();
+    m_browserPaths.clear();
+    m_browserIsDir.clear();
+
+    const QDir dir(m_currentDir);
+    const QStringList dirs = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    foreach (const QString &name, dirs) {
+        m_browserPaths << dir.absoluteFilePath(name);
+        m_browserIsDir << true;
+    }
+
+    QStringList nameFilters;
+    nameFilters << "*.mp4" << "*.mkv" << "*.avi" << "*.mov" << "*.m4v"
+                << "*.ts" << "*.m2ts" << "*.webm" << "*.wmv" << "*.flv"
+                << "*.mpg" << "*.mpeg" << "*.3gp" << "*.mts";
+    const QStringList files = dir.entryList(nameFilters, QDir::Files, QDir::Name);
+    foreach (const QString &name, files) {
+        m_browserPaths << dir.absoluteFilePath(name);
+        m_browserIsDir << false;
+    }
+
+    rebuildBrowserModel();
+}
+
+void MediaLibrary::browseUp()
+{
+    const QString parent = QDir(m_currentDir).parentPath();
+    browse(parent.isEmpty() ? defaultDir() : parent);
+}
+
+QString MediaLibrary::browserPathAt(int index) const
+{
+    if (index < 0 || index >= m_browserPaths.size()) {
+        return QString();
+    }
+    return m_browserPaths.at(index);
+}
+
+bool MediaLibrary::browserIsDirectory(int index) const
+{
+    if (index < 0 || index >= m_browserIsDir.size()) {
+        return false;
+    }
+    return m_browserIsDir.at(index);
+}
+
+void MediaLibrary::setFilter(const QString &text)
+{
+    m_filter = text.trimmed().toLower();
+    m_visiblePaths.clear();
+
+    foreach (const QString &path, m_paths) {
+        if (m_filter.isEmpty() || QFileInfo(path).fileName().toLower().contains(m_filter)) {
+            m_visiblePaths << path;
+        }
+    }
+
+    rebuildModel();
+}
+
+void MediaLibrary::addPath(const QString &path)
+{
+    if (path.isEmpty() || m_paths.contains(path)) {
+        return;
+    }
+
+    m_paths << path;
+    saveCurrentPlaylist();
+    setFilter(m_filter);
+}
+
+void MediaLibrary::removeAt(int index)
+{
+    if (index < 0 || index >= m_visiblePaths.size()) {
+        return;
+    }
+
+    const QString path = m_visiblePaths.at(index);
+    const int realIndex = m_paths.indexOf(path);
+    if (realIndex >= 0) {
+        m_paths.removeAt(realIndex);
+    }
+    saveCurrentPlaylist();
+    setFilter(m_filter);
+}
+
+void MediaLibrary::moveItem(int from, int to)
+{
+    if (from < 0 || from >= m_visiblePaths.size() ||
+            to < 0 || to >= m_visiblePaths.size() || from == to) {
+        return;
+    }
+
+    const int realFrom = m_paths.indexOf(m_visiblePaths.at(from));
+    const int realTo = m_paths.indexOf(m_visiblePaths.at(to));
+    if (realFrom < 0 || realTo < 0) {
+        return;
+    }
+
+    m_paths.swap(realFrom, realTo);
+    saveCurrentPlaylist();
+    setFilter(m_filter);
 }
 
 void MediaLibrary::refresh()
 {
     loadProgress();
     loadPlaylistOrScan();
+    browse(m_currentDir);
 }
 
 QString MediaLibrary::pathAt(int index) const
 {
-    if (index < 0 || index >= m_paths.size()) {
+    if (index < 0 || index >= m_visiblePaths.size()) {
         return QString();
     }
-    return m_paths.at(index);
+    return m_visiblePaths.at(index);
 }
 
 int MediaLibrary::resumeAt(int index) const

@@ -1,12 +1,12 @@
 #include "SubtitleParser.hpp"
 
+#include <QtAlgorithms>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegExp>
 #include <QStringList>
 #include <QTextStream>
-#include <QtAlgorithms>
 
 static bool cueLessThan(const SubtitleCue &a, const SubtitleCue &b)
 {
@@ -15,43 +15,53 @@ static bool cueLessThan(const SubtitleCue &a, const SubtitleCue &b)
 
 QString SubtitleParser::findForVideo(const QString &videoPath)
 {
+    const QStringList files = findAllForVideo(videoPath);
+    return files.isEmpty() ? QString() : files.first();
+}
+
+QStringList SubtitleParser::findAllForVideo(const QString &videoPath)
+{
     const QFileInfo videoInfo(videoPath);
     const QString dir = videoInfo.absolutePath();
     const QString base = videoInfo.completeBaseName();
 
-    QStringList candidates;
-    candidates << (base + ".srt")
-               << (base + ".zh.srt")
-               << (base + ".zh-CN.srt")
-               << (base + ".chs.srt")
-               << (base + ".sc.srt")
-               << (base + ".ass")
-               << (base + ".vtt");
+    QStringList result;
+    QStringList names;
 
-    foreach (const QString &name, candidates) {
+    names << (base + ".zh-CN.srt")
+          << (base + ".zh.srt")
+          << (base + ".chs.srt")
+          << (base + ".sc.srt")
+          << (base + ".srt")
+          << (base + ".ass")
+          << (base + ".ssa")
+          << (base + ".vtt");
+
+    foreach (const QString &name, names) {
         const QString path = dir + "/" + name;
-        if (QFile::exists(path)) {
-            return path;
+        if (QFile::exists(path) && !result.contains(path)) {
+            result << path;
         }
     }
 
     QStringList exts;
-    exts << "srt" << "ass" << "vtt";
+    exts << "srt" << "ass" << "ssa" << "vtt";
     const QStringList entries = QDir(dir).entryList(QDir::Files, QDir::Name);
     foreach (const QString &entry, entries) {
         const QFileInfo info(dir + "/" + entry);
         if (!info.completeBaseName().startsWith(base, Qt::CaseInsensitive)) {
             continue;
         }
-        if (exts.contains(info.suffix().toLower())) {
-            return info.absoluteFilePath();
+        if (exts.contains(info.suffix().toLower()) && !result.contains(info.absoluteFilePath())) {
+            result << info.absoluteFilePath();
         }
     }
 
-    return QString();
+    return result;
 }
 
-QList<SubtitleCue> SubtitleParser::parseFile(const QString &subtitlePath)
+QList<SubtitleCue> SubtitleParser::parseFile(const QString &subtitlePath,
+                                             const QString &codecName)
 {
     QList<SubtitleCue> cues;
     if (subtitlePath.isEmpty()) {
@@ -64,7 +74,7 @@ QList<SubtitleCue> SubtitleParser::parseFile(const QString &subtitlePath)
     }
 
     QTextStream stream(&file);
-    stream.setCodec("UTF-8");
+    stream.setCodec(codecName.toAscii().constData());
     const QString content = stream.readAll();
     file.close();
 

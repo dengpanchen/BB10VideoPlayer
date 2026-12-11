@@ -4,6 +4,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 
 #include <mm/renderer.h>
@@ -33,6 +34,9 @@ public slots:
     void skip(int deltaMs);
     void setSubtitleEnabled(bool enabled);
     void setSubtitleDelay(int delayMs);
+    void setSubtitleFile(const QString &path, const QString &codecName);
+    void setVolume(int percent);
+    void setSpeed(int permille);
     void pollEvents();
     void shutdown();
 
@@ -41,6 +45,7 @@ signals:
     void positionChanged(int position, int duration);
     void stateChanged(const QString &state);
     void subtitleChanged(const QString &text);
+    void tracksChanged(const QStringList &audioTracks, const QStringList &subtitleTracks);
     void errorOccurred(const QString &message);
 
 private:
@@ -54,10 +59,14 @@ private:
     int m_positionMs;
     int m_durationMs;
     int m_subtitleDelayMs;
+    int m_volumePercent;
+    int m_speedPermille;
     bool m_subtitleEnabled;
     bool m_paused;
     bool m_initialized;
     QString m_currentPath;
+    QString m_subtitlePath;
+    QString m_subtitleCodec;
     QList<SubtitleCue> m_cues;
     QTimer *m_timer;
 };

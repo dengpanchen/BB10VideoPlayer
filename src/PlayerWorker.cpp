@@ -47,6 +47,8 @@ PlayerWorker::PlayerWorker(QObject *parent)
     , m_positionMs(0)
     , m_durationMs(0)
     , m_subtitleDelayMs(0)
+    , m_volumePercent(80)
+    , m_speedPermille(1000)
     , m_subtitleEnabled(true)
     , m_paused(false)
     , m_initialized(false)
@@ -104,6 +106,8 @@ void PlayerWorker::initialize(const QString &windowId,
         return;
     }
 
+    setVolume(m_volumePercent);
+
     strm_dict_t *params = strm_dict_new();
     if (params) {
         const QByteArray w = QByteArray::number(qMax(1, width));
@@ -134,7 +138,10 @@ void PlayerWorker::play(const QString &path, int resumeMs)
     m_positionMs = 0;
     m_durationMs = 0;
     m_paused = false;
-    m_cues = SubtitleParser::parseFile(SubtitleParser::findForVideo(path));
+    m_speedPermille = 1000;
+    m_subtitlePath = SubtitleParser::findForVideo(path);
+    m_subtitleCodec = "UTF-8";
+    m_cues = SubtitleParser::parseFile(m_subtitlePath, m_subtitleCodec);
 
     const QByteArray inputUrl = QUrl::fromLocalFile(path).toEncoded();
     if (mmr_input_attach(m_context, inputUrl.constData(), "track") != 0) {
@@ -166,7 +173,7 @@ void PlayerWorker::togglePause()
     }
 
     if (m_paused) {
-        mmr_speed_set(m_context, 1000);
+        mmr_speed_set(m_context, m_speedPermille);
         m_paused = false;
         emit stateChanged("playing");
     } else {
@@ -238,6 +245,58 @@ void PlayerWorker::setSubtitleDelay(int delayMs)
     updateSubtitle();
 }
 
+void PlayerWorker::setSubtitleFile(const QString &path, const QString &codecName)
+{
+    m_subtitlePath = path;
+    m_subtitleCodec = codecName.isEmpty() ? QString("UTF-8") : codecName;
+    m_cues = SubtitleParser::parseFile(m_subtitlePath, m_subtitleCodec);
+    updateSubtitle();
+}
+
+void PlayerWorker::setVolume(int percent)
+{
+    m_volumePercent = percent;
+    if (percent < 0) {
+        m_volumePercent = 0;
+    }
+    if (percent > 100) {
+        m_volumePercent = 100;
+    }
+
+    if (!m_context || m_audioOutput == -1) {
+        return;
+    }
+
+    strm_dict_t *params = strm_dict_new();
+    if (!params) {
+        return;
+    }
+
+    const QByteArray value = QByteArray::number(m_volumePercent);
+    strm_dict_set(params, "volume", value.constData());
+    strm_dict_set(params, "audio_type", "multimedia");
+    mmr_output_parameters(m_context, m_audioOutput, params);
+}
+
+void PlayerWorker::setSpeed(int permille)
+{
+    m_speedPermille = permille;
+    if (m_speedPermille < 250) {
+        m_speedPermille = 250;
+    }
+    if (m_speedPermille > 2000) {
+        m_speedPermille = 2000;
+    }
+
+    if (!m_context) {
+        return;
+    }
+
+    if (!m_paused) {
+        mmr_speed_set(m_context, m_speedPermille);
+    }
+}
+
 void PlayerWorker::updateSubtitle()
 {
     if (!m_subtitleEnabled) {
@@ -272,6 +331,42 @@ void PlayerWorker::pollEvents()
                 m_durationMs = parseDurationValue(QString(duration));
                 emit positionChanged(m_positionMs, m_durationMs);
             }
+
+            QStringList audioTracks;
+            QStringList subtitleTracks;
+            for (unsigned int i = 0; i < 16; ++i) {
+                strm_dict_t *track = mmr_metadata_split(event->data, "audio", i);
+                if (!track) {
+                    break;
+                }
+                const char *lang = strm_dict_find_value(track, "lang");
+                const char *fourcc = strm_dict_find_value(track, "fourcc");
+                QString label = QString("Audio %1").arg(i + 1);
+                if (lang && *lang) {
+                    label += QString(" %1").arg(lang);
+                }
+                if (fourcc && *fourcc) {
+                    label += QString(" (%1)").arg(fourcc);
+                }
+                audioTracks << label;
+                strm_dict_destroy(track);
+            }
+
+            for (unsigned int i = 0; i < 16; ++i) {
+                strm_dict_t *track = mmr_metadata_split(event->data, "subpicture", i);
+                if (!track) {
+                    break;
+                }
+                const char *lang = strm_dict_find_value(track, "lang");
+                QString label = QString("Subtitle %1").arg(i + 1);
+                if (lang && *lang) {
+                    label += QString(" %1").arg(lang);
+                }
+                subtitleTracks << label;
+                strm_dict_destroy(track);
+            }
+
+            emit tracksChanged(audioTracks, subtitleTracks);
         } else if (event->type == MMR_EVENT_STATE) {
             if (event->state == MMR_STATE_PLAYING) {
                 m_paused = (event->speed == 0);

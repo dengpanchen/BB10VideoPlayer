@@ -1,4 +1,4 @@
-    #include "ApplicationUI.hpp"
+#include "ApplicationUI.hpp"
 
 #include "MediaLibrary.hpp"
 #include "PlayerWorker.hpp"
@@ -14,7 +14,6 @@
 using namespace bb::cascades;
 
 #include <QCoreApplication>
-
 #include <QDebug>
 #include <QDir>
 #include <QFileInfo>
@@ -34,9 +33,17 @@ ApplicationUI::ApplicationUI(QObject *parent)
     , m_currentIndex(-1)
     , m_lastSavedPosition(0)
     , m_subtitleDelay(0)
+    , m_volume(80)
+    , m_volumeBeforeMute(80)
+    , m_playbackRate(1000)
+    , m_repeatMode(0)
+    , m_loopA(0)
+    , m_loopB(0)
+    , m_subtitleFileIndex(0)
     , m_hasVideo(false)
     , m_seeking(false)
     , m_playlistVisible(false)
+    , m_controlsVisible(true)
     , m_subtitlesEnabled(true)
     , m_osdTimer(0)
 {
@@ -54,6 +61,8 @@ ApplicationUI::ApplicationUI(QObject *parent)
     m_osdTimer->setSingleShot(true);
     m_osdTimer->setInterval(2600);
     connect(m_osdTimer, SIGNAL(timeout()), this, SLOT(clearOsd()));
+
+    m_subtitleEncodings << "UTF-8" << "GB18030" << "GBK" << "Big5";
 
     QmlDocument *qml = QmlDocument::create("asset:///main.qml").parent(this);
     if (qml->hasErrors()) {
@@ -120,6 +129,12 @@ void ApplicationUI::setupConnections()
             m_worker, SLOT(setSubtitleEnabled(bool)), Qt::QueuedConnection);
     connect(this, SIGNAL(subtitleDelayRequest(int)),
             m_worker, SLOT(setSubtitleDelay(int)), Qt::QueuedConnection);
+    connect(this, SIGNAL(subtitleFileRequest(QString,QString)),
+            m_worker, SLOT(setSubtitleFile(QString,QString)), Qt::QueuedConnection);
+    connect(this, SIGNAL(volumeRequest(int)),
+            m_worker, SLOT(setVolume(int)), Qt::QueuedConnection);
+    connect(this, SIGNAL(speedRequest(int)),
+            m_worker, SLOT(setSpeed(int)), Qt::QueuedConnection);
     connect(this, SIGNAL(shutdownRequest()),
             m_worker, SLOT(shutdown()), Qt::QueuedConnection);
 
@@ -131,6 +146,8 @@ void ApplicationUI::setupConnections()
             this, SLOT(onPlayerStateChanged(QString)));
     connect(m_worker, SIGNAL(subtitleChanged(QString)),
             this, SLOT(onPlayerSubtitleChanged(QString)));
+    connect(m_worker, SIGNAL(tracksChanged(QStringList,QStringList)),
+            this, SLOT(onTracksChanged(QStringList,QStringList)));
     connect(m_worker, SIGNAL(errorOccurred(QString)),
             this, SLOT(onPlayerError(QString)));
 }
@@ -143,6 +160,11 @@ MediaLibrary* ApplicationUI::library() const
 QString ApplicationUI::title() const
 {
     return m_title;
+}
+
+QString ApplicationUI::currentPath() const
+{
+    return m_currentPath;
 }
 
 QString ApplicationUI::state() const
@@ -195,6 +217,66 @@ int ApplicationUI::subtitleDelay() const
     return m_subtitleDelay;
 }
 
+bool ApplicationUI::controlsVisible() const
+{
+    return m_controlsVisible;
+}
+
+int ApplicationUI::volume() const
+{
+    return m_volume;
+}
+
+int ApplicationUI::playbackRate() const
+{
+    return m_playbackRate;
+}
+
+int ApplicationUI::repeatMode() const
+{
+    return m_repeatMode;
+}
+
+int ApplicationUI::loopA() const
+{
+    return m_loopA;
+}
+
+int ApplicationUI::loopB() const
+{
+    return m_loopB;
+}
+
+bool ApplicationUI::loopActive() const
+{
+    return m_loopB > m_loopA && m_loopA >= 0;
+}
+
+QStringList ApplicationUI::subtitleFiles() const
+{
+    return m_subtitleFiles;
+}
+
+int ApplicationUI::subtitleFileIndex() const
+{
+    return m_subtitleFileIndex;
+}
+
+QString ApplicationUI::subtitleEncoding() const
+{
+    return m_subtitleEncoding;
+}
+
+QStringList ApplicationUI::audioTracks() const
+{
+    return m_audioTracks;
+}
+
+QStringList ApplicationUI::subtitleTracks() const
+{
+    return m_subtitleTracks;
+}
+
 void ApplicationUI::formatTitle()
 {
     QString next;
@@ -226,6 +308,16 @@ void ApplicationUI::playAt(int index)
     m_duration = m_library->durationAt(index);
     m_lastSavedPosition = 0;
     m_subtitleDelay = 0;
+    m_loopA = 0;
+    m_loopB = 0;
+
+    m_subtitleFiles = SubtitleParser::findAllForVideo(path);
+    m_subtitleFileIndex = m_subtitleFiles.isEmpty() ? -1 : 0;
+    m_subtitleEncoding = "UTF-8";
+
+    emit loopChanged();
+    emit subtitlesChanged();
+    emit subtitleFilesChanged();
 
     int resume = m_library->resumeAt(index);
     if (m_duration > 0 && resume >= m_duration - 5000) {
@@ -236,6 +328,7 @@ void ApplicationUI::playAt(int index)
     emit positionChanged(m_position, m_duration);
     emit subtitlesChanged();
     emit playRequest(path, resume);
+    applySubtitleFile();
 
     if (resume > 0) {
         showOsd(QString("Continue from %1").arg(m_library->formatTime(resume)));
@@ -283,7 +376,14 @@ void ApplicationUI::next()
     if (count <= 0) {
         return;
     }
-    const int index = (m_currentIndex + 1) % count;
+    int index = m_currentIndex + 1;
+    if (index >= count) {
+        if (m_repeatMode == 0) {
+            stop();
+            return;
+        }
+        index = 0;
+    }
     playAt(index);
 }
 
@@ -311,6 +411,149 @@ void ApplicationUI::seek(int positionMs)
 void ApplicationUI::skip(int deltaMs)
 {
     emit skipRequest(deltaMs);
+}
+
+void ApplicationUI::setVolume(int percent)
+{
+    m_volume = percent;
+    if (m_volume < 0) {
+        m_volume = 0;
+    }
+    if (m_volume > 100) {
+        m_volume = 100;
+    }
+    if (m_volume > 0) {
+        m_volumeBeforeMute = m_volume;
+    }
+    emit playbackChanged();
+    emit volumeRequest(m_volume);
+}
+
+void ApplicationUI::toggleMute()
+{
+    if (m_volume > 0) {
+        m_volumeBeforeMute = m_volume;
+        setVolume(0);
+        showOsd("Muted");
+    } else {
+        setVolume(m_volumeBeforeMute > 0 ? m_volumeBeforeMute : 80);
+        showOsd(QString("Volume %1%").arg(m_volume));
+    }
+}
+
+void ApplicationUI::setPlaybackRate(int permille)
+{
+    m_playbackRate = permille;
+    if (m_playbackRate < 500) {
+        m_playbackRate = 500;
+    }
+    if (m_playbackRate > 2000) {
+        m_playbackRate = 2000;
+    }
+    emit playbackChanged();
+    emit speedRequest(m_playbackRate);
+    showOsd(QString("Speed %1x").arg((double) m_playbackRate / 1000.0, 0, 'f', 1));
+}
+
+void ApplicationUI::cyclePlaybackRate()
+{
+    const int rates[] = { 500, 750, 1000, 1500, 2000 };
+    int next = 1000;
+    for (int i = 0; i < 5; ++i) {
+        if (rates[i] > m_playbackRate) {
+            next = rates[i];
+            break;
+        }
+    }
+    setPlaybackRate(next);
+}
+
+void ApplicationUI::cycleRepeat()
+{
+    m_repeatMode = (m_repeatMode + 1) % 3;
+    emit playbackChanged();
+    if (m_repeatMode == 0) {
+        showOsd("Repeat off");
+    } else if (m_repeatMode == 1) {
+        showOsd("Repeat one");
+    } else {
+        showOsd("Repeat all");
+    }
+}
+
+void ApplicationUI::setLoopA()
+{
+    m_loopA = m_position;
+    if (m_loopB <= m_loopA) {
+        m_loopB = 0;
+    }
+    emit loopChanged();
+    showOsd(QString("A point %1").arg(m_library->formatTime(m_loopA)));
+}
+
+void ApplicationUI::setLoopB()
+{
+    m_loopB = m_position;
+    emit loopChanged();
+    if (loopActive()) {
+        showOsd(QString("A-B loop %1 - %2")
+                .arg(m_library->formatTime(m_loopA))
+                .arg(m_library->formatTime(m_loopB)));
+    } else {
+        showOsd("B point must be after A");
+    }
+}
+
+void ApplicationUI::clearLoop()
+{
+    m_loopA = 0;
+    m_loopB = 0;
+    emit loopChanged();
+    showOsd("A-B loop cleared");
+}
+
+void ApplicationUI::applySubtitleFile()
+{
+    if (m_subtitleFileIndex < 0 || m_subtitleFileIndex >= m_subtitleFiles.size()) {
+        emit subtitleFileRequest(QString(), m_subtitleEncoding);
+        return;
+    }
+    emit subtitleFileRequest(m_subtitleFiles.at(m_subtitleFileIndex), m_subtitleEncoding);
+}
+
+void ApplicationUI::cycleSubtitleFile()
+{
+    if (m_subtitleFiles.isEmpty()) {
+        showOsd("No external subtitle found");
+        return;
+    }
+    m_subtitleFileIndex = (m_subtitleFileIndex + 1) % m_subtitleFiles.size();
+    emit subtitleFilesChanged();
+    applySubtitleFile();
+    showOsd(QFileInfo(m_subtitleFiles.at(m_subtitleFileIndex)).fileName());
+}
+
+void ApplicationUI::setSubtitleFileIndex(int index)
+{
+    if (index < 0 || index >= m_subtitleFiles.size()) {
+        return;
+    }
+    m_subtitleFileIndex = index;
+    emit subtitleFilesChanged();
+    applySubtitleFile();
+}
+
+void ApplicationUI::cycleSubtitleEncoding()
+{
+    if (m_subtitleEncodings.isEmpty()) {
+        return;
+    }
+    int index = m_subtitleEncodings.indexOf(m_subtitleEncoding);
+    index = (index + 1) % m_subtitleEncodings.size();
+    m_subtitleEncoding = m_subtitleEncodings.at(index);
+    emit subtitleFilesChanged();
+    applySubtitleFile();
+    showOsd("Subtitle encoding: " + m_subtitleEncoding);
 }
 
 void ApplicationUI::toggleSubtitles()
@@ -350,6 +593,19 @@ void ApplicationUI::refreshLibrary()
 void ApplicationUI::togglePlaylist()
 {
     setPlaylistVisible(!m_playlistVisible);
+}
+
+void ApplicationUI::toggleControls()
+{
+    setControlsVisible(!m_controlsVisible);
+}
+
+void ApplicationUI::setControlsVisible(bool visible)
+{
+    if (m_controlsVisible != visible) {
+        m_controlsVisible = visible;
+        emit controlsChanged(m_controlsVisible);
+    }
 }
 
 void ApplicationUI::setSeeking(bool value)
@@ -424,6 +680,11 @@ void ApplicationUI::onPlayerPositionChanged(int position, int duration)
     }
     emit positionChanged(m_position, m_duration);
 
+    if (loopActive() && m_position >= m_loopB) {
+        emit seekRequest(m_loopA);
+        return;
+    }
+
     if (!m_currentPath.isEmpty() && m_position > 0 &&
             fabs((double) (m_position - m_lastSavedPosition)) > 5000.0) {
         saveCurrentProgress(false);
@@ -437,8 +698,13 @@ void ApplicationUI::onPlayerStateChanged(const QString &newState)
     emit stateChanged(m_state);
 
     if (newState == "ended") {
-        saveCurrentProgress(true);
-        next();
+        if (m_repeatMode == 1) {
+            emit seekRequest(0);
+            showOsd("Repeat one");
+        } else {
+            saveCurrentProgress(true);
+            next();
+        }
     } else if (newState == "stopped") {
         saveCurrentProgress(false);
     }
@@ -450,6 +716,14 @@ void ApplicationUI::onPlayerSubtitleChanged(const QString &text)
         m_subtitle = text;
         emit subtitleChanged(m_subtitle);
     }
+}
+
+void ApplicationUI::onTracksChanged(const QStringList &audioTracks,
+                                    const QStringList &subtitleTracks)
+{
+    m_audioTracks = audioTracks;
+    m_subtitleTracks = subtitleTracks;
+    emit tracksChanged();
 }
 
 void ApplicationUI::onPlayerError(const QString &message)

@@ -3,6 +3,7 @@
 
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 struct SubtitleCue
 {
@@ -18,7 +19,9 @@ class SubtitleParser
 {
 public:
     static QString findForVideo(const QString &videoPath);
-    static QList<SubtitleCue> parseFile(const QString &subtitlePath);
+    static QStringList findAllForVideo(const QString &videoPath);
+    static QList<SubtitleCue> parseFile(const QString &subtitlePath,
+                                        const QString &codec = "UTF-8");
     static QString currentText(const QList<SubtitleCue> &cues, int positionMs, int delayMs);
 
 private:
